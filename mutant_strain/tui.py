@@ -1136,9 +1136,10 @@ class TuiConsole(Console):
         """Stops a run the user left early and waits for it, so the sources are restored before the program exits."""
         self.active = False
         if self.worker is not None and self.worker.is_alive():
-            self.request_stop()
-            self.err.write(f"{NAME}: stopping the run and restoring the sources…\n")
-            self.err.flush()
+            if not self.live_state.done:
+                self.request_stop()
+                self.err.write(f"{NAME}: stopping the run and restoring the sources…\n")
+                self.err.flush()
             while self.worker.is_alive():
                 self.worker.join(WORKER_POLL_SECONDS)
 
