@@ -52,7 +52,7 @@ def unexplained_suppressions(path: Path) -> list[str]:
     return [
         f"{path.name}:{number}"
         for number, line in enumerate(lines[1:], start=2)
-        if "# type: ignore[" in line and not lines[number - 2].lstrip().startswith("#")
+        if re.search(r"# type: ignore\[", line) and not lines[number - 2].lstrip().startswith("#")
     ]
 
 
@@ -207,7 +207,9 @@ class EmptyproofFindingsTest(unittest.TestCase):
         self.assertLessEqual({"mutant_strain", "tools"}, set(pyproject()["tool"]["coverage"]["run"]["source"]))
 
     def test_every_type_check_suppression_says_why(self) -> None:
-        sources = sorted(path for folder in ("mutant_strain", "fuzz", "tools") for path in (ROOT / folder).glob("*.py"))
+        sources = sorted(
+            path for folder in ("mutant_strain", "tests", "fuzz", "tools") for path in (ROOT / folder).glob("*.py")
+        )
         self.assertEqual([each for source in sources for each in unexplained_suppressions(source)], [])
 
     def test_ci_validates_the_files_that_have_a_published_schema(self) -> None:
