@@ -62,14 +62,14 @@ def requirements(path: Path) -> list[str]:
     return [line for line in lines if line and not line.startswith("#")]
 
 
-class ProjectValidatorJobTest(unittest.TestCase):
+class EmptyproofJobTest(unittest.TestCase):
     def test_ci_checks_out_the_validator_main_branch(self) -> None:
         text = workflow_text()
-        self.assertIn("repository: cpp-best-practices/project_validator", text)
+        self.assertIn("repository: found-empty/emptyproof", text)
         self.assertRegex(text, r"\bref: main\b")
 
     def test_ci_runs_the_validator_on_this_project(self) -> None:
-        self.assertRegex(workflow_text(), r"python3? -m project_validator\b[^\n]*--exclude tests/fixtures")
+        self.assertRegex(workflow_text(), r"python3? -m emptyproof\b[^\n]*--exclude tests/fixtures")
 
 
 def readme_ci_job() -> str:
@@ -157,8 +157,8 @@ def action_references() -> list[str]:
     ]
 
 
-class ProjectValidatorFindingsTest(unittest.TestCase):
-    """Each test answers one finding `project_validator --strict` reported in CI."""
+class EmptyproofFindingsTest(unittest.TestCase):
+    """Each test answers one finding `emptyproof --strict` reported in CI."""
 
     def test_every_action_is_pinned_to_a_full_commit(self) -> None:
         references = action_references()
