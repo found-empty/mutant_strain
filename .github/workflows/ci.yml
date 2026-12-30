@@ -40,7 +40,7 @@ jobs:
           cppcheck --version
 
       - name: Test
-        run: python -W error -m pytest
+        run: python -X dev -W error -m pytest
 
   coverage:
     name: coverage
@@ -66,7 +66,7 @@ jobs:
           cppcheck --version
 
       - name: Test with branch coverage
-        run: python -W error -m coverage run --branch -m pytest
+        run: python -X dev -W error -m coverage run --branch -m pytest
 
       - name: Report branch coverage
         run: |
@@ -122,7 +122,7 @@ jobs:
           python -c "import sys; from mutant_strain.cppcheck_engine import unavailable; sys.exit(unavailable())"
 
       - name: Test
-        run: python -W error -m pytest
+        run: python -X dev -W error -m pytest
 
   fuzzing:
     name: fuzzing
