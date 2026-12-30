@@ -20,7 +20,9 @@ if HAS_TEXTUAL:
     from rich.console import Group
     from rich.table import Table
     from rich.text import Text
+    from textual.pilot import Pilot
     from textual.widgets import DataTable, Static, TabbedContent
+    from textual.widgets._tabbed_content import ContentTab
 
     from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
     from mutant_strain.tui import (
@@ -66,6 +68,12 @@ def text_of(renderable: object, width: int = 120) -> str:
 
 def make_console() -> "TuiConsole":
     return TuiConsole(io.StringIO(), io.StringIO(), headless=True)
+
+
+def errors(console: "TuiConsole") -> str:
+    """What `console`, made by `make_console`, wrote to its error stream."""
+    assert isinstance(console.err, io.StringIO)
+    return console.err.getvalue()
 
 
 def run_two_mutants(console: "TuiConsole") -> None:
@@ -273,9 +281,9 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
         self.console = make_console()
         self.app = LiveApp(self.console)
 
-    async def settle(self, pilot: object) -> None:
+    async def settle(self, pilot: "Pilot[None]") -> None:
         self.app.refresh_from_state()
-        await pilot.pause()  # type: ignore[attr-defined]
+        await pilot.pause()
 
     async def test_run_view_shows_the_test_the_queue_and_the_running_mutant(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:
@@ -365,8 +373,9 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
             tabs = self.app.query_one(TabbedContent)
             await pilot.press("5")
             await pilot.pause()
-            # get_tab is annotated as returning a Tab, though in a TabbedContent it is the ContentTab the message wants.
-            tabs.post_message(TabbedContent.TabActivated(tabs, tabs.get_tab("stats")))  # type: ignore[arg-type]
+            tab = tabs.get_tab("stats")
+            assert isinstance(tab, ContentTab)
+            tabs.post_message(TabbedContent.TabActivated(tabs, tab))
             await pilot.pause()
             self.assertEqual(tabs.active, "log")
             self.assertIs(self.app.focused, self.app.query_one("#transcript"))
@@ -589,7 +598,8 @@ class TuiConsoleTest(unittest.TestCase):
             console.heading("Preparing")
             console.warn("test t fails without mutation")
             console.run_finished()
-            console.app.call_from_thread(console.app.exit)  # type: ignore[union-attr]
+            assert console.app is not None
+            console.app.call_from_thread(console.app.exit)
             return 3
 
         self.assertEqual(console.run(work), 3)
@@ -641,7 +651,8 @@ class TuiConsoleTest(unittest.TestCase):
         console = make_console()
 
         def work() -> int:
-            console.app.call_from_thread(console.app.exit)  # type: ignore[union-attr]
+            assert console.app is not None
+            console.app.call_from_thread(console.app.exit)
             return 0
 
         console.run(work)
@@ -663,7 +674,7 @@ class TuiConsoleTest(unittest.TestCase):
         console.close()
         self.assertIs(console.active, False)
         self.assertFalse(console.stop_requested.is_set())
-        self.assertEqual(console.err.getvalue(), "")  # type: ignore[attr-defined]
+        self.assertEqual(errors(console), "")
 
     def test_closing_while_the_run_is_going_stops_it_and_waits_for_the_sources(self) -> None:
         console = make_console()
@@ -672,7 +683,7 @@ class TuiConsoleTest(unittest.TestCase):
         console.close()
         self.assertIs(console.active, False)
         self.assertTrue(console.stop_requested.is_set())
-        self.assertEqual(console.err.getvalue(), "mutant_strain: stopping the run and restoring the sources…\n")  # type: ignore[attr-defined]
+        self.assertEqual(errors(console), "mutant_strain: stopping the run and restoring the sources…\n")
         self.assertEqual(console.worker.join.call_args_list, [mock.call(WORKER_POLL_SECONDS)] * 2)
 
     def test_closing_after_the_run_ended_says_nothing(self) -> None:
@@ -681,7 +692,7 @@ class TuiConsoleTest(unittest.TestCase):
         console.worker.is_alive.return_value = False
         console.close()
         self.assertFalse(console.stop_requested.is_set())
-        self.assertEqual(console.err.getvalue(), "")  # type: ignore[attr-defined]
+        self.assertEqual(errors(console), "")
         console.worker.join.assert_not_called()
 
 
@@ -698,9 +709,9 @@ class SafetyNetViewTest(unittest.IsolatedAsyncioTestCase):
         relaxed = {failure.net for failure in failures}
         self.console.safety_nets_checked(list(failures), [net for net in SafetyNet if net not in relaxed])
 
-    async def settle(self, pilot: object) -> None:
+    async def settle(self, pilot: "Pilot[None]") -> None:
         self.app.refresh_from_state()
-        await pilot.pause()  # type: ignore[attr-defined]
+        await pilot.pause()
 
     def drawn_badge(self, header: "RunHeader") -> range:
         """The columns of the header, its padding included, on which the first row shows the safety net badge."""

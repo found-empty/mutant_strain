@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from mutant_strain.estimate import BuildTimes, Order
@@ -99,15 +100,27 @@ class ListedTest(unittest.TestCase):
         self.assertEqual(listed(["a.cpp", "b.cpp", "c.cpp", "d.cpp"]), "4 files, e.g. a.cpp")
 
 
-class ResumeTest(unittest.TestCase):
+class RunnerTestCase(unittest.TestCase):
+    """A test of a runner some of whose methods are replaced."""
+
+    runner: Runner
+
+    def replaced(self, method: str, replacement: Any) -> Any:
+        """`replacement`, which the runner has in place of its `method` until the test ends."""
+        patcher = mock.patch.object(self.runner, method, replacement)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+
+class ResumeTest(RunnerTestCase):
     """Resuming a per-mutant run reuses what the interrupted run recorded and runs only the rest."""
 
     def setUp(self) -> None:
         self.recorded: dict[str, Outcome] = {}
         self.runner = object.__new__(Runner)
-        self.runner.ignored_outcome = lambda planned: None  # type: ignore[method-assign]
-        self.runner.previous_outcome = lambda test, mutant, events: self.recorded.get(test)  # type: ignore[method-assign]
-        self.runner.run_covering_tests = mock.Mock(side_effect=self.run_tests)  # type: ignore[method-assign]
+        self.replaced("ignored_outcome", lambda planned: None)
+        self.replaced("previous_outcome", lambda test, mutant, events: self.recorded.get(test))
+        self.run_covering_tests = self.replaced("run_covering_tests", mock.Mock(side_effect=self.run_tests))
         source = mock.sentinel.source
         self.entry = CoveredMutant(
             PlannedMutant(source, Suppressions(), MUTANT),
@@ -119,7 +132,10 @@ class ResumeTest(unittest.TestCase):
         return [(test, Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED)) for test in tests]
 
     def outcomes(self) -> list[tuple[str, MutantState]]:
-        return [(test.name, outcome.state) for test, outcome in self.runner.covered_outcomes(self.entry, None, "")]  # type: ignore[arg-type]
+        return [
+            (test.name, outcome.state)
+            for test, outcome in self.runner.covered_outcomes(self.entry, mock.sentinel.events, "")
+        ]
 
     def test_tests_recorded_out_of_order_are_not_run_again(self) -> None:
         # The baselines of the interrupted run ordered the tests differently.
@@ -128,16 +144,16 @@ class ResumeTest(unittest.TestCase):
             self.outcomes(),
             [("slow", MutantState.SURVIVED), ("fast", MutantState.SURVIVED), ("middle", MutantState.SURVIVED)],
         )
-        [call] = self.runner.run_covering_tests.call_args_list  # type: ignore[attr-defined]
+        [call] = self.run_covering_tests.call_args_list
         self.assertEqual([test.name for test in call.args[1]], ["fast", "middle"])
 
     def test_a_recorded_kill_runs_nothing(self) -> None:
         self.recorded["middle"] = Outcome(MutantState.KILLED)
         self.assertEqual(self.outcomes(), [("middle", MutantState.KILLED)])
-        self.runner.run_covering_tests.assert_not_called()  # type: ignore[attr-defined]
+        self.run_covering_tests.assert_not_called()
 
 
-class ParallelTestsTest(unittest.TestCase):
+class ParallelTestsTest(RunnerTestCase):
     """With --jobs N, the covering tests of a mutant run N at a time, and the run stops after the batch that kills it."""
 
     def setUp(self) -> None:
@@ -145,10 +161,10 @@ class ParallelTestsTest(unittest.TestCase):
         self.runner.options = RunOptions(strategy=Strategy.PER_MUTANT, jobs=2)
         self.runner.build_dir = Path("build")
         self.runner.console = mock.Mock()
-        self.runner.known_build_failure = lambda planned: None  # type: ignore[method-assign]
-        self.runner.mutated = lambda planned: nullcontext()  # type: ignore[method-assign, assignment, return-value]
-        self.runner.build_mutant = lambda planned, targets, label: None  # type: ignore[method-assign]
-        self.runner.targets_for = lambda tests: []  # type: ignore[method-assign]
+        self.replaced("known_build_failure", lambda planned: None)
+        self.replaced("mutated", mock.Mock(side_effect=lambda planned: nullcontext()))
+        self.replaced("build_mutant", lambda planned, targets, label: None)
+        self.replaced("targets_for", lambda tests: [])
         self.runner.scheduling = {}
         self.runner.mutant_tests_run = 0
         source = mock.Mock()
@@ -223,16 +239,16 @@ class ParallelTestsTest(unittest.TestCase):
                 self.runner.console.step.assert_not_called()
 
 
-class EvaluateCoveredTest(unittest.TestCase):
+class EvaluateCoveredTest(RunnerTestCase):
     """What the per-mutant strategy records and shows of a mutant: one result for each test that ran on it."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
         self.runner.spared = Counter()
-        self.record = self.runner.record = mock.Mock()  # type: ignore[method-assign]
-        self.runner.finish_estimate = mock.Mock()  # type: ignore[method-assign]
-        self.show_mutant = self.runner.show_mutant = mock.Mock()  # type: ignore[method-assign]
+        self.record = self.replaced("record", mock.Mock())
+        self.replaced("finish_estimate", mock.Mock())
+        self.show_mutant = self.replaced("show_mutant", mock.Mock())
         self.source = mock.Mock()
         self.source.text = "the source"
         self.source.coverage.lines = {MUTANT.line: mock.sentinel.line_coverage}
@@ -242,7 +258,7 @@ class EvaluateCoveredTest(unittest.TestCase):
 
     def ran_on_the_fast_test(self, outcome: Outcome) -> None:
         self.covered_outcomes = mock.Mock(return_value=[(self.entry.tests[0], outcome)])
-        self.runner.covered_outcomes = self.covered_outcomes  # type: ignore[method-assign]
+        self.replaced("covered_outcomes", self.covered_outcomes)
 
     def test_a_result_has_the_kind_of_survivor_and_the_function_and_goes_to_the_log_and_the_console(self) -> None:
         self.ran_on_the_fast_test(Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "survived"))
@@ -280,27 +296,27 @@ class EvaluateCoveredTest(unittest.TestCase):
         self.assertEqual(self.console.mutant_spared.call_args_list, [mock.call(["slow"])] * 2)
 
 
-class RunMutantsTest(unittest.TestCase):
+class RunMutantsTest(RunnerTestCase):
     """The per-mutant strategy: what it plans, what it tells the estimate, and each mutant in its place."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
         self.baselined = [BaselinedTest("unit", 0.5, []), BaselinedTest("slow", 2.0, [])]
-        self.baseline_tests = self.runner.baseline_tests = mock.Mock(return_value=self.baselined)  # type: ignore[method-assign]
+        self.baseline_tests = self.replaced("baseline_tests", mock.Mock(return_value=self.baselined))
         self.steps = mock.Mock()
         for step in ("plan_covered_mutants", "start_estimate", "start_mutant", "rebuild_if_mutated"):
             setattr(self.runner, step, getattr(self.steps, step))
-        self.summaries = self.runner.show_test_summaries = mock.Mock()  # type: ignore[method-assign]
+        self.summaries = self.replaced("show_test_summaries", mock.Mock())
 
     def run_mutants(self, covered_mutants: list[CoveredMutant]) -> list[MutantResult]:
-        self.cover_mutants = self.runner.cover_mutants = mock.Mock(return_value=covered_mutants)  # type: ignore[method-assign]
+        self.cover_mutants = self.replaced("cover_mutants", mock.Mock(return_value=covered_mutants))
         results = [
             MutantResult(entry.planned.mutant, "unit", state, None, "less(int, int)")
             for entry, state in zip(covered_mutants, [MutantState.KILLED, MutantState.TIMEOUT] * len(covered_mutants))
         ]
-        self.evaluate_covered = self.runner.evaluate_covered = mock.Mock(  # type: ignore[method-assign]
-            side_effect=lambda index, entry, events, progress: [results[index]]
+        self.evaluate_covered = self.replaced(
+            "evaluate_covered", mock.Mock(side_effect=lambda index, entry, events, progress: [results[index]])
         )
         self.runner.run_mutants(["unit", "slow"], mock.sentinel.events)
         return results
@@ -417,13 +433,13 @@ class EstimateTest(unittest.TestCase):
         console.eta_estimated.assert_not_called()
 
 
-class RecordTest(unittest.TestCase):
+class RecordTest(RunnerTestCase):
     """What a run keeps of a result, in its own list and in the log of its events."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.runner.results, self.runner.killed = [], set()
-        self.runner.remaining_estimate = lambda: 42.0  # type: ignore[method-assign]
+        self.replaced("remaining_estimate", lambda: 42.0)
         self.events = mock.Mock()
 
     def test_the_event_of_a_mutant_says_what_it_is_how_it_ended_and_which_assertion_it_lies_in(self) -> None:
@@ -514,17 +530,17 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(outcome, Outcome(MutantState.KILLED, None, "0.25s"))
 
 
-class EvaluateTest(unittest.TestCase):
+class EvaluateTest(RunnerTestCase):
     """What one test says of one mutant in the per-test strategy: the mutant is put in place, built, and run."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.planned = PlannedMutant(mock.Mock(), Suppressions(), MUTANT)
-        self.known = self.runner.known_build_failure = mock.Mock(return_value=None)  # type: ignore[method-assign]
-        self.mutated = self.runner.mutated = mock.MagicMock()  # type: ignore[method-assign]
-        self.targets_for = self.runner.targets_for = mock.Mock(return_value=["unit_tests"])  # type: ignore[method-assign]
-        self.build_mutant = self.runner.build_mutant = mock.Mock(return_value=None)  # type: ignore[method-assign]
-        self.run_mutated = self.runner.run_mutated = mock.Mock(return_value=mock.sentinel.outcome)  # type: ignore[method-assign]
+        self.known = self.replaced("known_build_failure", mock.Mock(return_value=None))
+        self.mutated = self.replaced("mutated", mock.MagicMock())
+        self.targets_for = self.replaced("targets_for", mock.Mock(return_value=["unit_tests"]))
+        self.build_mutant = self.replaced("build_mutant", mock.Mock(return_value=None))
+        self.run_mutated = self.replaced("run_mutated", mock.Mock(return_value=mock.sentinel.outcome))
 
     def evaluate(self) -> Outcome:
         return self.runner.evaluate("unit", self.planned, 10.0, "the label")
@@ -558,7 +574,7 @@ class EvaluateTest(unittest.TestCase):
             step.assert_not_called()
 
 
-class RunTheTestsOfAMutantTest(unittest.TestCase):
+class RunTheTestsOfAMutantTest(RunnerTestCase):
     """The tests that run on a built mutant, each counted for the estimate."""
 
     def setUp(self) -> None:
@@ -576,8 +592,8 @@ class RunTheTestsOfAMutantTest(unittest.TestCase):
 
     def run_until_detected(self, *outcomes: Outcome) -> list[tuple[CoveringTest, Outcome]]:
         runs = [mock.Mock(name=f"run {number}") for number, _ in enumerate(outcomes)]
-        self.run_batch = self.runner.run_batch = mock.Mock(side_effect=[[run] for run in runs])  # type: ignore[method-assign]
-        self.classify = self.runner.classify = mock.Mock(side_effect=outcomes)  # type: ignore[method-assign]
+        self.run_batch = self.replaced("run_batch", mock.Mock(side_effect=[[run] for run in runs]))
+        self.classify = self.replaced("classify", mock.Mock(side_effect=outcomes))
         found = self.runner.run_until_detected(self.planned, self.tests, "the label")
         self.assertEqual(
             self.classify.call_args_list,
@@ -607,10 +623,10 @@ class RunTheTestsOfAMutantTest(unittest.TestCase):
     def test_with_jobs_the_tests_of_a_batch_run_together_and_all_of_them_count(self) -> None:
         self.runner.options = RunOptions(jobs=2)
         self.runner.__dict__["scheduling"] = {}
-        self.run_batch = self.runner.run_batch = mock.Mock(  # type: ignore[method-assign]
-            side_effect=[[mock.sentinel.first, mock.sentinel.second], [mock.sentinel.third]]
+        self.run_batch = self.replaced(
+            "run_batch", mock.Mock(side_effect=[[mock.sentinel.first, mock.sentinel.second], [mock.sentinel.third]])
         )
-        self.runner.classify = mock.Mock(side_effect=[self.survived, self.killed, self.killed])  # type: ignore[method-assign]
+        self.replaced("classify", mock.Mock(side_effect=[self.survived, self.killed, self.killed]))
         found = self.runner.run_until_detected(self.planned, self.tests, "the label")
         self.assertEqual(found, [(self.tests[0], self.survived), (self.tests[1], self.killed)])
         self.run_batch.assert_called_once_with(self.tests[:2])
@@ -618,7 +634,7 @@ class RunTheTestsOfAMutantTest(unittest.TestCase):
         self.assertEqual(self.runner.mutant_tests_run, 2)
 
     def test_the_one_test_of_the_per_test_strategy_is_announced_run_classified_and_counted(self) -> None:
-        self.classify = self.runner.classify = mock.Mock(return_value=self.killed)  # type: ignore[method-assign]
+        self.classify = self.replaced("classify", mock.Mock(return_value=self.killed))
         with mock.patch("mutant_strain.runner.ctest.run_test", return_value=mock.sentinel.run) as run_test:
             outcome = self.runner.run_mutated("unit", 10.0, self.planned, "the label")
         self.assertIs(outcome, self.killed)
@@ -628,19 +644,19 @@ class RunTheTestsOfAMutantTest(unittest.TestCase):
         self.assertEqual(self.runner.mutant_tests_run, 1)
 
 
-class RunTestTest(unittest.TestCase):
+class RunTestTest(RunnerTestCase):
     """What the per-test strategy records and shows of each mutant of a test, the ones it skips among them."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
         self.runner.spared = Counter()
-        self.runner.run_baseline = lambda test, events: 0.5  # type: ignore[method-assign]
-        self.runner.record = mock.Mock()  # type: ignore[method-assign]
-        self.runner.rebuild_if_mutated = mock.Mock()  # type: ignore[method-assign]
-        self.start_mutant = self.runner.start_mutant = mock.Mock()  # type: ignore[method-assign]
-        self.finish_estimate = self.runner.finish_estimate = mock.Mock()  # type: ignore[method-assign]
-        self.show_mutant = self.runner.show_mutant = mock.Mock()  # type: ignore[method-assign]
+        self.replaced("run_baseline", lambda test, events: 0.5)
+        self.replaced("record", mock.Mock())
+        self.replaced("rebuild_if_mutated", mock.Mock())
+        self.start_mutant = self.replaced("start_mutant", mock.Mock())
+        self.finish_estimate = self.replaced("finish_estimate", mock.Mock())
+        self.show_mutant = self.replaced("show_mutant", mock.Mock())
         source = mock.Mock()
         source.text = "the source"
         source.coverage.lines = {MUTANT.line: mock.sentinel.line_coverage}
@@ -648,10 +664,10 @@ class RunTestTest(unittest.TestCase):
         self.other = replace(MUTANT, replacement=">=")
         in_an_assertion = Suppressions(assertions=((MUTANT.offset, MUTANT.offset + 1, "MY_ASSERT"),))
         planned = [PlannedMutant(source, in_an_assertion, mutant) for mutant in (MUTANT, self.other)]
-        self.runner.plan_test = lambda test, duration: planned  # type: ignore[method-assign]
+        self.replaced("plan_test", lambda test, duration: planned)
         # The first mutant survives. An earlier test killed the second, so this test is not given it.
         survives = Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "survived")
-        self.outcome_for = self.runner.outcome_for = mock.Mock(side_effect=[survives, None])  # type: ignore[method-assign]
+        self.outcome_for = self.replaced("outcome_for", mock.Mock(side_effect=[survives, None]))
         self.results = self.runner.run_test("unit", mock.sentinel.events)
 
     def test_a_mutant_the_test_ran_on_is_a_result_and_one_it_was_not_given_is_counted_as_spared(self) -> None:
@@ -685,7 +701,7 @@ class RunTestTest(unittest.TestCase):
         )
 
 
-class PlanTest(unittest.TestCase):
+class PlanTest(RunnerTestCase):
     """What a test is planned to run on, in the per-test strategy."""
 
     def setUp(self) -> None:
@@ -701,14 +717,14 @@ class PlanTest(unittest.TestCase):
     def plan_test(self, order: Order, units: dict[str, int]) -> list[PlannedMutant]:
         """Plans the test `unit`, whose target is `unit_tests`, on a mutant of b.cpp and then one of a.cpp."""
         self.runner.options = RunOptions(order=order)
-        self.runner.coverage_of = lambda test: {}  # type: ignore[method-assign]
-        self.runner.source_files = lambda test, coverage: mock.sentinel.sources  # type: ignore[method-assign]
-        self.runner.targets_for = lambda tests: [f"{test}_tests" for test in tests]  # type: ignore[method-assign]
-        self.runner.units_rebuilt = lambda path, targets: units[f"{path.name} of {targets}"]  # type: ignore[method-assign]
-        self.plan_mutants = self.runner.plan_mutants = mock.Mock(  # type: ignore[method-assign]
-            return_value=[self.planned(self.fast), self.planned(self.slow)]
+        self.replaced("coverage_of", lambda test: {})
+        self.replaced("source_files", lambda test, coverage: mock.sentinel.sources)
+        self.replaced("targets_for", lambda tests: [f"{test}_tests" for test in tests])
+        self.replaced("units_rebuilt", lambda path, targets: units[f"{path.name} of {targets}"])
+        self.plan_mutants = self.replaced(
+            "plan_mutants", mock.Mock(return_value=[self.planned(self.fast), self.planned(self.slow)])
         )
-        self.start_estimate = self.runner.start_estimate = mock.Mock()  # type: ignore[method-assign]
+        self.start_estimate = self.replaced("start_estimate", mock.Mock())
         return self.runner.plan_test("unit", 0.5)
 
     def test_the_mutants_are_planned_in_the_order_that_was_asked_for(self) -> None:
@@ -761,18 +777,18 @@ class PlanTest(unittest.TestCase):
         source = mock.Mock(path=Path("/project/src/a.cpp"), relative="src/a.cpp")
         source.text = "bool less(int a, int b) { return a < b; }\n"
         source.coverage.executed_lines.return_value = [1]
-        self.runner.mutants_for = lambda source: [MUTANT]  # type: ignore[method-assign]
+        self.replaced("mutants_for", lambda source: [MUTANT])
         return source
 
     def test_a_test_with_mutants_gets_a_note_of_each_file_and_no_other(self) -> None:
-        self.runner.units_rebuilt = mock.Mock(return_value=1)  # type: ignore[method-assign]
+        units_rebuilt = self.replaced("units_rebuilt", mock.Mock(return_value=1))
         source = self.source()
         self.assertEqual([entry.mutant for entry in self.runner.plan_mutants([source], ["unit_tests"])], [MUTANT])
         self.console.note.assert_called_once_with("src/a.cpp: 1 mutant on 1 line")
-        self.runner.units_rebuilt.assert_called_once_with(Path("/project/src/a.cpp"), ["unit_tests"])
+        units_rebuilt.assert_called_once_with(Path("/project/src/a.cpp"), ["unit_tests"])
 
     def test_the_note_of_a_file_says_how_many_translation_units_each_of_its_mutants_rebuilds(self) -> None:
-        self.runner.units_rebuilt = mock.Mock(return_value=12)  # type: ignore[method-assign]
+        self.replaced("units_rebuilt", mock.Mock(return_value=12))
         self.runner.plan_mutants([self.source()], ["unit_tests"])
         self.console.note.assert_called_once_with("src/a.cpp: 1 mutant on 1 line, each rebuilds 12 translation units")
 
@@ -991,7 +1007,7 @@ ASAN_MISSING = "fails in 2 translation unit(s), e.g. src/a.cpp"
 ADVICE = "rebuild with the flags from the README or pass --safety-nets=warn"
 
 
-class CheckSafetyNetsTest(unittest.TestCase):
+class CheckSafetyNetsTest(RunnerTestCase):
     """What a run does about each safety net the build lacks, by the level the net is set to."""
 
     def setUp(self) -> None:
@@ -1001,7 +1017,7 @@ class CheckSafetyNetsTest(unittest.TestCase):
         self.runner.options = RunOptions()
         self.failures: dict[SafetyNet, str] = {}
         self.safety_net_failures = mock.Mock(side_effect=lambda commands: self.failures)
-        self.runner.safety_net_failures = self.safety_net_failures  # type: ignore[method-assign]
+        self.replaced("safety_net_failures", self.safety_net_failures)
 
     def check(self) -> None:
         self.runner.check_safety_nets([mock.sentinel.command])
@@ -1099,7 +1115,7 @@ class EngineOfTheRunTest(unittest.TestCase):
         self.console.step.assert_not_called()
 
 
-class CoverMutantsTest(unittest.TestCase):
+class CoverMutantsTest(RunnerTestCase):
     """The per-mutant plan: each mutant once, with the tests that execute its line and what its build compiles."""
 
     def setUp(self) -> None:
@@ -1112,10 +1128,11 @@ class CoverMutantsTest(unittest.TestCase):
         self.header = SourceFile(Path("/project/include/a.hpp"), "include/a.hpp", text, mock.sentinel.coverage)
         self.in_header = replace(MUTANT, file="include/a.hpp")
         mutants = {"src/a.cpp": [MUTANT], "include/a.hpp": [self.in_header]}
-        self.runner.mutants_for = lambda source: mutants[source.relative]  # type: ignore[method-assign]
-        self.runner.targets_for = lambda tests: [f"{test}_program" for test in tests]  # type: ignore[method-assign]
-        self.units_rebuilt = self.runner.units_rebuilt = mock.Mock(  # type: ignore[method-assign]
-            side_effect=lambda path, targets: len(targets) * (9 if path.suffix == ".hpp" else 1)
+        self.replaced("mutants_for", lambda source: mutants[source.relative])
+        self.replaced("targets_for", lambda tests: [f"{test}_program" for test in tests])
+        self.units_rebuilt = self.replaced(
+            "units_rebuilt",
+            mock.Mock(side_effect=lambda path, targets: len(targets) * (9 if path.suffix == ".hpp" else 1)),
         )
         self.tests = [
             BaselinedTest("slow", 2.0, [self.source, self.header]),
@@ -1159,13 +1176,13 @@ class CoverMutantsTest(unittest.TestCase):
         self.assertEqual([mutant for mutant, _, _ in self.cover()], [MUTANT, self.in_header])
 
 
-class PlanCoveredMutantsTest(unittest.TestCase):
+class PlanCoveredMutantsTest(RunnerTestCase):
     """What a per-mutant run says of its mutants before the first is built."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
-        self.bundled = self.runner.warn_about_bundled_code = mock.Mock()  # type: ignore[method-assign]
+        self.bundled = self.replaced("warn_about_bundled_code", mock.Mock())
 
     def test_the_mutants_of_each_file_are_counted_under_a_heading_and_planned_in_their_order(self) -> None:
         mutants = [MUTANT, replace(MUTANT, line=4), replace(MUTANT, file="src/b.cpp")]
@@ -1211,17 +1228,15 @@ class PlanCoveredMutantsTest(unittest.TestCase):
         self.console.plan.assert_called_once_with([])
 
 
-class RunTestsTest(unittest.TestCase):
+class RunTestsTest(RunnerTestCase):
     """The per-test strategy: one test after the other, each with all the mutants it covers."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
         results = {"unit": [mock.sentinel.result_of_unit], "integration": []}
-        self.run_test = self.runner.run_test = mock.Mock(  # type: ignore[method-assign]
-            side_effect=lambda test, events: results[test]
-        )
-        self.show_test_summary = self.runner.show_test_summary = mock.Mock()  # type: ignore[method-assign]
+        self.run_test = self.replaced("run_test", mock.Mock(side_effect=lambda test, events: results[test]))
+        self.show_test_summary = self.replaced("show_test_summary", mock.Mock())
 
     def test_each_test_is_announced_to_the_console_with_its_number(self) -> None:
         self.runner.run_tests(["unit", "integration"], mock.sentinel.events)
@@ -1254,19 +1269,19 @@ class RunTestsTest(unittest.TestCase):
         self.console.note.assert_not_called()
 
 
-class BuildMutantTest(unittest.TestCase):
+class BuildMutantTest(RunnerTestCase):
     """What a mutant that does not build is taken for, from what the build printed."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.runner.console = mock.Mock()
         self.failures = self.runner.build_failures = mock.Mock()
-        self.observe_build = self.runner.observe_build = mock.Mock()  # type: ignore[method-assign]
-        self.units_rebuilt = self.runner.units_rebuilt = mock.Mock(return_value=3)  # type: ignore[method-assign]
+        self.observe_build = self.replaced("observe_build", mock.Mock())
+        self.units_rebuilt = self.replaced("units_rebuilt", mock.Mock(return_value=3))
         self.planned = PlannedMutant(mock.Mock(path=Path("/project/src/a.cpp")), Suppressions(), MUTANT)
 
     def build(self, failure: tuple[str, str] | None) -> Outcome | None:
-        self.build_failure = self.runner.build_failure = mock.Mock(return_value=failure)  # type: ignore[method-assign]
+        self.build_failure = self.replaced("build_failure", mock.Mock(return_value=failure))
         return self.runner.build_mutant(self.planned, ["unit_tests"], "the label")
 
     def test_a_mutant_that_builds_has_no_outcome_yet_and_the_time_of_its_build_is_kept_for_its_file(self) -> None:
@@ -1302,14 +1317,14 @@ class BuildMutantTest(unittest.TestCase):
         self.failures.add_warning_rejection.assert_called_once_with(MUTANT, reason)
 
 
-class BaselineTestsTest(unittest.TestCase):
+class BaselineTestsTest(RunnerTestCase):
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
         durations = {"first": None, "second": 0.5, "third": 0.25}
-        self.runner.run_baseline = lambda test, events: durations[test]  # type: ignore[method-assign]
-        self.runner.coverage_of = lambda test: {}  # type: ignore[method-assign]
-        self.runner.source_files = lambda test, coverage: []  # type: ignore[method-assign]
+        self.replaced("run_baseline", lambda test, events: durations[test])
+        self.replaced("coverage_of", lambda test: {})
+        self.replaced("source_files", lambda test, coverage: [])
 
     def test_each_test_is_announced_with_its_number_and_one_that_fails_does_not_end_the_baselines(self) -> None:
         baselined = self.runner.baseline_tests(["first", "second", "third"], mock.sentinel.events)
@@ -1372,7 +1387,7 @@ class RunBaselineTest(unittest.TestCase):
         self.console.warn.assert_not_called()
 
 
-class RunTest(unittest.TestCase):
+class RunTest(RunnerTestCase):
     """The order of a whole run, and what it passes from one step to the next, with a stand-in for each step."""
 
     def setUp(self) -> None:
@@ -1382,14 +1397,14 @@ class RunTest(unittest.TestCase):
         self.runner.build_dir = Path("build")
         self.runner.results = [mock.sentinel.result]
         self.options(include="unit", exclude="slow")
-        self.prepare = self.runner.prepare = mock.Mock()  # type: ignore[method-assign]
-        self.run_strategy = self.runner.run_strategy = mock.Mock()  # type: ignore[method-assign]
-        self.require_mutants = self.runner.require_mutants = mock.Mock()  # type: ignore[method-assign]
-        self.report = self.runner.report = mock.Mock(return_value=0.5)  # type: ignore[method-assign]
+        self.prepare = self.replaced("prepare", mock.Mock())
+        self.run_strategy = self.replaced("run_strategy", mock.Mock())
+        self.require_mutants = self.replaced("require_mutants", mock.Mock())
+        self.report = self.replaced("report", mock.Mock(return_value=0.5))
         self.tests = ["unit_a", "unit_b"]
 
-    def options(self, **options: object) -> None:
-        self.runner.options = RunOptions(report_dir=Path("reports"), **options)  # type: ignore[arg-type]
+    def options(self, **options: Any) -> None:
+        self.runner.options = RunOptions(report_dir=Path("reports"), **options)
 
     def run_it(self) -> int:
         with (
@@ -1464,7 +1479,7 @@ class RunTest(unittest.TestCase):
                 self.assertEqual(self.run_it(), expected)
 
 
-class BuildRunsCodeTest(unittest.TestCase):
+class BuildRunsCodeTest(RunnerTestCase):
     """The warning for a build that runs the project's own code as one of its steps."""
 
     def setUp(self) -> None:
@@ -1517,8 +1532,8 @@ class BuildRunsCodeTest(unittest.TestCase):
         objects = Path("/build/checks.dir")
         self.runner.other_programs = OtherPrograms({"checks": Target("checks", frozenset(), objects, is_linked=True)})
         self.runner.build_failures = mock.Mock()
-        self.runner.observe_build = mock.Mock()  # type: ignore[method-assign]
-        self.runner.units_rebuilt = mock.Mock(return_value=1)  # type: ignore[method-assign]
+        self.replaced("observe_build", mock.Mock())
+        self.replaced("units_rebuilt", mock.Mock(return_value=1))
 
         def a_build_that_runs_checks(*arguments: object) -> tuple[str, str]:
             environ = arguments[-1]
@@ -1528,7 +1543,7 @@ class BuildRunsCodeTest(unittest.TestCase):
             (aside / "checks.cpp.gcda").write_bytes(b"")
             return "build failed", "ninja: build stopped: subcommand failed.\n"
 
-        self.runner.build_failure = mock.Mock(side_effect=a_build_that_runs_checks)  # type: ignore[method-assign]
+        self.replaced("build_failure", mock.Mock(side_effect=a_build_that_runs_checks))
         planned = PlannedMutant(mock.Mock(path=Path("/project/src/a.cpp")), Suppressions(), MUTANT)
         self.assertEqual(
             self.runner.build_mutant(planned, ["unit_tests"], "the label"),
@@ -1600,7 +1615,7 @@ class UnitsRebuiltTest(unittest.TestCase):
         self.assertEqual(self.runner.units_rebuilt(self.header, ["unit_tests"]), 5)
 
 
-class OtherProgramsOfATestTest(unittest.TestCase):
+class OtherProgramsOfATestTest(RunnerTestCase):
     """A test that starts another program has that program rebuilt with each of its mutants."""
 
     def setUp(self) -> None:
@@ -1608,7 +1623,7 @@ class OtherProgramsOfATestTest(unittest.TestCase):
         targets = [program("driver"), program("helper"), program("unit_tests", "plugin"), program("plugin")]
         self.runner.test_targets = {"drives_helper": targets[0], "unit": targets[2]}
         self.runner.other_programs = OtherPrograms({target.name: target for target in targets})
-        self.runner.verify_coverage_data = mock.Mock()  # type: ignore[method-assign]
+        self.verify_coverage_data = self.replaced("verify_coverage_data", mock.Mock())
         self.coverage = mock.Mock()
         self.coverage.collect.return_value = mock.sentinel.coverage
         self.runner.coverage = self.coverage
@@ -1644,7 +1659,7 @@ class OtherProgramsOfATestTest(unittest.TestCase):
     def test_the_coverage_data_is_checked_for_the_test_that_wrote_it(self) -> None:
         self.ran("unit", "unit_tests.dir/unit.cpp.gcda")
 
-        self.runner.verify_coverage_data.assert_called_once_with("unit", mock.sentinel.coverage)  # type: ignore[attr-defined]
+        self.verify_coverage_data.assert_called_once_with("unit", mock.sentinel.coverage)
 
 
 class TestCodeTest(unittest.TestCase):
@@ -1833,7 +1848,7 @@ class NewRunnerTest(unittest.TestCase):
         self.assertIsNone(self.runner.database.command_for(Path("/project/src/a.cpp")))
 
 
-class CheckTest(unittest.TestCase):
+class CheckTest(RunnerTestCase):
     """The checks a run makes before it builds anything: their order, what they keep, and what a failure says."""
 
     def setUp(self) -> None:
@@ -1848,9 +1863,9 @@ class CheckTest(unittest.TestCase):
         for step in ("show_banner", "check_prerequisites", "check_safety_nets", "check_generator", "check_jobs"):
             setattr(self.runner, step, getattr(self.steps, step))
         self.commands = [mock.sentinel.first_command, mock.sentinel.second_command]
-        self.runner.project_commands = lambda: self.commands  # type: ignore[method-assign]
-        self.runner.describe_config = lambda: "no settings file; using defaults"  # type: ignore[method-assign]
-        self.runner.resolve_engine = lambda: Engine.LEXER  # type: ignore[method-assign]
+        self.replaced("project_commands", lambda: self.commands)
+        self.replaced("describe_config", lambda: "no settings file; using defaults")
+        self.replaced("resolve_engine", lambda: Engine.LEXER)
         self.unusable: tuple[str, str] | None = None
         self.clean = True
 
@@ -1935,7 +1950,7 @@ class CheckTest(unittest.TestCase):
         self.assertIs(self.runner.checked, False)
 
 
-class PrepareTest(unittest.TestCase):
+class PrepareTest(RunnerTestCase):
     """What a run does before its first test: the checks, unless they were made, and the unmutated build."""
 
     def setUp(self) -> None:
@@ -1945,13 +1960,14 @@ class PrepareTest(unittest.TestCase):
         self.runner.build_dir = Path("/build")
         self.runner.source_dir = Path("/project")
         self.runner.checked = True
-        self.check = self.runner.check = mock.Mock()  # type: ignore[method-assign]
-        self.build = self.runner.build = mock.Mock(return_value=True)  # type: ignore[method-assign]
+        self.check = self.replaced("check", mock.Mock())
+        self.build = self.replaced("build", mock.Mock(return_value=True))
         for step in ("find_test_targets", "find_test_headers", "load_build_cache"):
             setattr(self.runner, step, mock.Mock())
         self.header, self.source = Path("/project/include/a.hpp"), Path("/project/src/a.cpp")
-        self.runner.find_compiled_files = mock.Mock(  # type: ignore[method-assign]
-            return_value={"unit_tests": Counter({self.header: 2, self.source: 1}), "interface": Counter()}
+        self.replaced(
+            "find_compiled_files",
+            mock.Mock(return_value={"unit_tests": Counter({self.header: 2, self.source: 1}), "interface": Counter()}),
         )
 
     def test_what_each_target_is_compiled_from_is_kept_and_into_how_many_of_its_translation_units(self) -> None:
@@ -1963,14 +1979,13 @@ class PrepareTest(unittest.TestCase):
         )
 
     def test_what_each_target_is_compiled_from_is_read_from_what_the_build_recorded(self) -> None:
-        del self.runner.find_compiled_files
         self.runner.other_programs = OtherPrograms({"unit_tests": program("unit_tests")})
         compiled = {Path("/build/CMakeFiles/unit_tests.dir/src/a.cpp.o"): frozenset({self.source, self.header})}
         with (
             mock.patch("mutant_strain.runner.read_cmake_cache", return_value=mock.sentinel.cache) as read,
             mock.patch("mutant_strain.runner.compiled_from", return_value=compiled) as compiled_from,
         ):
-            units = self.runner.find_compiled_files()
+            units = Runner.find_compiled_files(self.runner)
         read.assert_called_once_with(Path("/build"))
         compiled_from.assert_called_once_with(Path("/build"), mock.sentinel.cache)
         self.assertEqual(units, {"unit_tests": {self.source: 1, self.header: 1}})
@@ -2118,13 +2133,13 @@ class RunnerBuildTest(unittest.TestCase):
         runner.build_clock.build_finished.assert_called_once_with()
 
 
-class BuildOrFailTest(unittest.TestCase):
+class BuildOrFailTest(RunnerTestCase):
     """A build the run cannot go on without: what it shows while it waits, and how it ends."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
-        self.build = self.runner.build = mock.Mock(return_value=True)  # type: ignore[method-assign]
+        self.build = self.replaced("build", mock.Mock(return_value=True))
 
     def build_or_fail(self) -> None:
         with mock.patch("mutant_strain.runner.time.monotonic", side_effect=[100.0, 102.5]):
@@ -2146,7 +2161,7 @@ class BuildOrFailTest(unittest.TestCase):
         self.console.step.assert_not_called()
 
 
-class BuildFailureTest(unittest.TestCase):
+class BuildFailureTest(RunnerTestCase):
     """Why a mutant does not build: its source is checked for syntax, and then one build makes all its targets."""
 
     def setUp(self) -> None:
@@ -2155,7 +2170,7 @@ class BuildFailureTest(unittest.TestCase):
         self.database = self.runner.database = mock.Mock()
         self.database.command_for.return_value = None
         self.runner.build_output = ["first line", "second line"]
-        self.build = self.runner.build = mock.Mock(return_value=True)  # type: ignore[method-assign]
+        self.build = self.replaced("build", mock.Mock(return_value=True))
         self.environ = {"GCOV_PREFIX": "/aside"}
 
     def failure(self, *targets: str) -> tuple[str, str] | None:
@@ -2289,7 +2304,7 @@ class TestSummaryTest(unittest.TestCase):
         console.line.assert_called_once_with("  the painted line")
 
 
-class SummaryShownTest(unittest.TestCase):
+class SummaryShownTest(RunnerTestCase):
     """The summary that ends a run: what became of the mutants, the score, and where the reports are."""
 
     def setUp(self) -> None:
@@ -2298,7 +2313,7 @@ class SummaryShownTest(unittest.TestCase):
         self.runner.console = Console(self.out, io.StringIO(), UiMode.AUTO)
         self.runner.options = RunOptions(build_dir=Path("/build"), report_dir=Path("report"), threshold=50.0)
         self.runner.since = None
-        self.runner.compile_time_notes = lambda: ["2 lines are only evaluated by the compiler"]  # type: ignore[method-assign]
+        self.replaced("compile_time_notes", lambda: ["2 lines are only evaluated by the compiler"])
         self.outside = [
             CombinedResult(
                 replace(MUTANT, line=5), MutantState.SURVIVED, SurvivorKind.NOT_REACHED, None, (), ("unit",)
@@ -2369,14 +2384,14 @@ class SummaryShownTest(unittest.TestCase):
         self.assertIn("  mutation score n/a", self.out.getvalue().splitlines())
 
 
-class RequireMutantsTest(unittest.TestCase):
+class RequireMutantsTest(RunnerTestCase):
     """Without --since, a run that mutated nothing must not pass."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.runner.options = RunOptions(build_dir=Path("/build"))
         self.runner.set_aside = set()
-        self.notes = self.runner.compile_time_notes = mock.Mock(return_value=[])  # type: ignore[method-assign]
+        self.notes = self.replaced("compile_time_notes", mock.Mock(return_value=[]))
 
     def message(self) -> str:
         with self.assertRaises(RunError) as raised:
