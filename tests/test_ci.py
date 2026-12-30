@@ -105,7 +105,7 @@ class ReadmeCiRecipeTest(unittest.TestCase):
 
 class ValidatorStandardsTest(unittest.TestCase):
     def test_ci_runs_the_tests_with_warnings_as_errors(self) -> None:
-        self.assertRegex(workflow_text(), r"python -W error -m pytest")
+        self.assertRegex(workflow_text(), r"python -X dev -W error -m pytest")
 
     def test_ci_measures_branch_coverage(self) -> None:
         self.assertRegex(workflow_text(), r"coverage run --branch -m pytest")
@@ -285,7 +285,7 @@ class CppcheckVersionsTest(unittest.TestCase):
         checks = steps.index('test "$(cppcheck --version)" = "Cppcheck $VERSION"')
         takes = steps.index("sys.exit(unavailable())")
         self.assertLess(checks, takes)
-        self.assertLess(takes, steps.index("python -W error -m pytest"))
+        self.assertLess(takes, steps.index("python -X dev -W error -m pytest"))
         self.assertIn("sha256sum --check", steps)
 
 
