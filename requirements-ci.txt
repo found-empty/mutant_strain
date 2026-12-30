@@ -595,9 +595,9 @@ linkify-it-py==2.2.0 \
     --hash=sha256:3adc40eb5af300b2605fcfdb968c24e1d780a90f1f2221af7c15e5111e94d443 \
     --hash=sha256:907acd2d17ac1fbb9ddb62c8957ccbd6158cac602231a15c3b0cd1e215f03cee
     # via markdown-it-py
-lizard==1.26.1 \
-    --hash=sha256:344e2bfb1b41d31207223ba844fac1f84da80053edf901b3df4ee051b152d0f5 \
-    --hash=sha256:9a4d7372faa12dbe725cfb6dcadf9bed4916f9176a154b285917713012ac35c3
+lizard==1.26.2 \
+    --hash=sha256:0c479896a9042a016dbc6696532ccb14a4c9331be2378eb8bea5f1d2f0cef182 \
+    --hash=sha256:1ad9ea298b72957748e9bd866acabbe96a39341f16b60f3bcba71d8269777cc7
     # via -r requirements-ci.in
 markdown-it-py==4.3.0 \
     --hash=sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa \
