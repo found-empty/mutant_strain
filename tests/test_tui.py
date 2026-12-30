@@ -608,6 +608,22 @@ class TuiConsoleTest(unittest.TestCase):
         self.assertEqual(out.getvalue(), "\n▸ Preparing\n")
         self.assertEqual(err.getvalue(), "mutant_strain: warning: test t fails without mutation\n")
 
+    def test_leaving_a_finished_run_does_not_stop_it(self) -> None:
+        console = make_console()
+        stopped: list[bool] = []
+
+        def work() -> int:
+            console.run_finished()
+            assert console.app is not None
+            console.app.call_from_thread(console.app.exit)
+            # Still running while the TUI closes.
+            stopped.append(console.stop_requested.wait(1))
+            return 3
+
+        self.assertEqual(console.run(work), 3)
+        self.assertEqual(stopped, [False])
+        self.assertEqual(errors(console), "")
+
     def test_an_error_in_the_run_closes_the_tui_and_is_raised(self) -> None:
         console = make_console()
 
