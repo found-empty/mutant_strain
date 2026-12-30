@@ -75,8 +75,8 @@ class ProgressTest(unittest.TestCase):
     def scan(self, *offsets: int) -> None:
         steps = iter(offsets)
 
-        def step(scanner: object) -> None:
-            scanner.offset = next(steps)  # type: ignore[attr-defined]
+        def step(scanner: lexer._Scanner) -> None:
+            scanner.offset = next(steps)
 
         with mock.patch.object(lexer._Scanner, "scan_one", step):
             tokenize("a + b")
